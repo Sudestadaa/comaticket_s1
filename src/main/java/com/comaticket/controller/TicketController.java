@@ -27,6 +27,7 @@ import com.comaticket.service.TicketService;
 
 @RestController
 @RequestMapping("/api/tickets")
+@PreAuthorize("hasRole('ADMIN')")
 public class TicketController {
 
     private final TicketService ticketService;
