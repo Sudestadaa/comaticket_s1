@@ -2,7 +2,6 @@ package com.comaticket.service;
 
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import com.comaticket.model.Ticket;
@@ -10,7 +9,6 @@ import com.comaticket.model.Ticket;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
-@Profile("productor")
 public class ProductorService {
 
     @Autowired
