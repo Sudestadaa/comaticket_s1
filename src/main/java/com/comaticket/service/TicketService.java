@@ -22,11 +22,13 @@ public class TicketService {
     private final TicketRepository ticketRepository;
     private final EfsService efsService;
     private final S3Service s3Service;
+    private final ProductorService productorService;
 
-    public TicketService(TicketRepository ticketRepository, EfsService efsService, S3Service s3Service) {
+    public TicketService(TicketRepository ticketRepository, EfsService efsService, S3Service s3Service, ProductorService productorService) {
         this.ticketRepository = ticketRepository;
         this.efsService = efsService;
         this.s3Service = s3Service;
+        this.productorService = productorService;
     }
 
     // 1. Generar Ticket (Guarda en EFS + Sube a S3 + Registra en BD)
@@ -65,7 +67,15 @@ public class TicketService {
                 .fechaCreacion(LocalDateTime.now())
                 .build();
 
-        return ticketRepository.save(ticket);
+        Ticket ticketGuardado = ticketRepository.save(ticket);
+
+        // d) Enviar resumen de compra (boleta) hacia la cola MQ
+        productorService.enviarBoletaACola(ticketGuardado);
+
+        return ticketGuardado;
+
+
+
     }
 
     // 2. Subir Ticket a S3 manualmente (sincronizar desde EFS)
