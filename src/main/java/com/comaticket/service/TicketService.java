@@ -1,11 +1,15 @@
 package com.comaticket.service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -22,38 +26,35 @@ public class TicketService {
     private final TicketRepository ticketRepository;
     private final EfsService efsService;
     private final S3Service s3Service;
-    private final ProductorService productorService;
+    private final ProductorClientService productorClientService;
 
-    public TicketService(TicketRepository ticketRepository, EfsService efsService, S3Service s3Service, ProductorService productorService) {
+    public TicketService(TicketRepository ticketRepository, EfsService efsService,
+                         S3Service s3Service, ProductorClientService productorClientService) {
         this.ticketRepository = ticketRepository;
         this.efsService = efsService;
         this.s3Service = s3Service;
-        this.productorService = productorService;
+        this.productorClientService = productorClientService;
     }
 
-    // 1. Generar Ticket (Guarda en EFS + Sube a S3 + Registra en BD)
     public Ticket generarTicket(TicketRequest request) {
         String ticketId = "TCK-" + System.currentTimeMillis();
         String estadoInicial = "RESERVADO";
 
-        // a) Guardar temporalmente en EFS
         String efsPath = efsService.generarYGuardarEnEfs(
                 request.getEventoId(), request.getUsuarioId(), ticketId,
                 request.getNombreCliente(), request.getPrecio(), estadoInicial
         );
 
-        // b) Guardar en S3 con la estructura /eventoId/usuarioId/ticketId.pdf
         String s3Key = String.format("%s/%s/%s.pdf", request.getEventoId(), request.getUsuarioId(), ticketId);
-        String s3Url; //= s3Service.subirArchivo(s3Key, new File(efsPath));
+        String s3Url;
 
         try {
             s3Url = s3Service.subirArchivo(s3Key, new File(efsPath));
         } catch (Exception e) {
-            System.err.println("Aviso S3 (Modo Local): No se pudo conectar a AWS S3 -> " + e.getMessage());
+            System.err.println("Aviso S3: No se pudo conectar a AWS S3 -> " + e.getMessage());
             s3Url = "https://comaticket-s2.s3.amazonaws.com/" + s3Key;
         }
 
-        // c) Guardar metadatos en Base de Datos
         Ticket ticket = Ticket.builder()
                 .id(ticketId)
                 .eventoId(request.getEventoId())
@@ -69,70 +70,85 @@ public class TicketService {
 
         Ticket ticketGuardado = ticketRepository.save(ticket);
 
-        // d) Enviar resumen de compra (boleta) hacia la cola MQ
-        productorService.enviarBoletaACola(ticketGuardado);
+        // Enviar al microservicio ms-productor
+        productorClientService.enviarTicketAProductor(ticketGuardado);
 
         return ticketGuardado;
-
-
-
     }
 
-    // 2. Subir Ticket a S3 manualmente (sincronizar desde EFS)
     public Ticket subirTicketAS3(String ticketId) {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new RuntimeException("Ticket no encontrado: " + ticketId));
 
         File archivoEfs = new File(ticket.getEfsPath());
         if (!archivoEfs.exists()) {
-            // Regenera si no existe en EFS
             efsService.generarYGuardarEnEfs(
                     ticket.getEventoId(), ticket.getUsuarioId(), ticket.getId(),
                     ticket.getNombreCliente(), ticket.getPrecio(), ticket.getEstado()
             );
         }
-        /** 
-        String url = s3Service.subirArchivo(ticket.getS3Key(), archivoEfs);
-        ticket.setS3Url(url);
-        return ticketRepository.save(ticket);*/
-        // Intenta subir a S3 con protección para el entorno local
+
         try {
             String url = s3Service.subirArchivo(ticket.getS3Key(), archivoEfs);
             ticket.setS3Url(url);
         } catch (Exception e) {
-            System.err.println("Aviso S3 (Modo Local en subir-s3): " + e.getMessage());
+            System.err.println("Aviso S3 en subir-s3: " + e.getMessage());
         }
 
         return ticketRepository.save(ticket);
+    }
 
-    }
-    
-    /** 
-     3. Descargar Ticket desde S3
-    public byte[] descargarTicket(String ticketId) {
-        Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new RuntimeException("Ticket no encontrado"));
-        return s3Service.descargarArchivo(ticket.getS3Key());
-    }
-        */
-       
-    // 3. Descargar Ticket (Desde S3 o fallback a EFS si no hay conexión AWS)
     public byte[] descargarTicket(String ticketId) {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new RuntimeException("Ticket no encontrado: " + ticketId));
+        return obtenerBytesTicket(ticket);
+    }
+
+    public byte[] descargarTicketsPorUsuario(String usuarioId) {
+        List<Ticket> tickets = ticketRepository.findByUsuarioId(usuarioId);
+        if (tickets.isEmpty()) {
+            throw new RuntimeException("No existen tickets para el usuario: " + usuarioId);
+        }
+        return empaquetarTicketsEnZip(tickets);
+    }
+
+    public byte[] descargarTicketsPorEvento(String eventoId) {
+        List<Ticket> tickets = ticketRepository.findByEventoId(eventoId);
+        if (tickets.isEmpty()) {
+            throw new RuntimeException("No existen tickets para el evento: " + eventoId);
+        }
+        return empaquetarTicketsEnZip(tickets);
+    }
+
+    private byte[] obtenerBytesTicket(Ticket ticket) {
         try {
             return s3Service.descargarArchivo(ticket.getS3Key());
         } catch (Exception e) {
-            System.err.println("Aviso S3 (Modo Local): Leyendo ticket desde EFS local...");
             try {
-                return java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(ticket.getEfsPath()));
+                return Files.readAllBytes(Paths.get(ticket.getEfsPath()));
             } catch (Exception ex) {
-                throw new RuntimeException("Error al leer el archivo en EFS: " + ex.getMessage());
+                throw new RuntimeException("Error al leer el archivo en S3 y EFS: " + ex.getMessage());
             }
         }
     }
 
-    // 4. Modificar Ticket (Actualiza BD, regenera en EFS y sobrescribe en S3)
+    private byte[] empaquetarTicketsEnZip(List<Ticket> tickets) {
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             ZipOutputStream zos = new ZipOutputStream(baos)) {
+            for (Ticket t : tickets) {
+                byte[] pdfBytes = obtenerBytesTicket(t);
+                ZipEntry entry = new ZipEntry(t.getId() + ".pdf");
+                zos.putNextEntry(entry);
+                zos.write(pdfBytes);
+                zos.closeEntry();
+            }
+            zos.finish();
+            return baos.toByteArray();
+        } catch (IOException e) {
+            throw new RuntimeException("Error al generar ZIP de tickets: " + e.getMessage(), e);
+        }
+    }
+
     public Ticket modificarTicket(String ticketId, TicketUpdateRequest updateRequest) {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new RuntimeException("Ticket no encontrado"));
@@ -141,35 +157,36 @@ public class TicketService {
         ticket.setPrecio(updateRequest.getPrecio());
         ticket.setEstado(updateRequest.getEstado());
 
-        // Regenerar en EFS con los nuevos datos
         efsService.generarYGuardarEnEfs(
                 ticket.getEventoId(), ticket.getUsuarioId(), ticket.getId(),
                 ticket.getNombreCliente(), ticket.getPrecio(), ticket.getEstado()
         );
 
-        // Re-subir a S3 (Sobrescribe el archivo existente)
-        // s3Service.subirArchivo(ticket.getS3Key(), new File(ticket.getEfsPath()));
         try {
             String s3Url = s3Service.subirArchivo(ticket.getS3Key(), new File(ticket.getEfsPath()));
             ticket.setS3Url(s3Url);
         } catch (Exception e) {
-            System.err.println("Aviso S3 (Modo Local en PUT): " + e.getMessage());
+            System.err.println("Aviso S3 en PUT: " + e.getMessage());
         }
 
-        return ticketRepository.save(ticket);
+        Ticket actualizado = ticketRepository.save(ticket);
+        productorClientService.enviarTicketAProductor(actualizado);
+        return actualizado;
     }
 
-    // 5. Eliminar Ticket (Borra de BD, EFS y AWS S3)
     public void eliminarTicket(String ticketId) {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new RuntimeException("Ticket no encontrado"));
 
         efsService.eliminarDeEfs(ticket.getEfsPath());
-        s3Service.eliminarArchivo(ticket.getS3Key());
+        try {
+            s3Service.eliminarArchivo(ticket.getS3Key());
+        } catch (Exception e) {
+            System.err.println("Aviso S3 en DELETE: " + e.getMessage());
+        }
         ticketRepository.delete(ticket);
     }
 
-    // 6. Consultar Historial con Filtros
     public List<Ticket> consultarHistorial(String eventoId, String usuarioId) {
         if (eventoId != null && usuarioId != null) {
             return ticketRepository.findByEventoIdAndUsuarioId(eventoId, usuarioId);
@@ -181,7 +198,6 @@ public class TicketService {
         return ticketRepository.findAll();
     }
 
-    // 7. Reportar Estadísticas por Evento
     public EstadisticasEventoDTO obtenerEstadisticas(String eventoId) {
         List<Ticket> tickets = ticketRepository.findByEventoId(eventoId);
 
@@ -202,43 +218,25 @@ public class TicketService {
                 .build();
     }
 
-    // 8. Subir archivo desde Postman a S3
-    public String subirMultipartFileAS3(
-            String evento,
-            String usuarioId,
-            MultipartFile file) throws IOException {
-
+    public String subirMultipartFileAS3(String evento, String usuarioId, MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("El archivo está vacío");
         }
-
         String fileName = file.getOriginalFilename();
-
         if (fileName == null || fileName.isBlank()) {
             fileName = "archivo.pdf";
         }
-
-        // Evitar que el nombre contenga rutas de directorios
         fileName = fileName.replace("\\", "/");
         fileName = fileName.substring(fileName.lastIndexOf("/") + 1);
 
         String s3Key = String.format("%s/%s/%s", evento, usuarioId, fileName);
-
         Path tempPath = Files.createTempFile("upload-", ".pdf");
 
         try {
-            // Transferir MultipartFile al archivo temporal
             file.transferTo(tempPath.toFile());
-
-            // Subir archivo a AWS S3
-            String s3Url = s3Service.subirArchivo(s3Key, tempPath.toFile());
-
-            return s3Url;
-
+            return s3Service.subirArchivo(s3Key, tempPath.toFile());
         } finally {
-            // Eliminar archivo temporal
             Files.deleteIfExists(tempPath);
         }
     }
-
 }
