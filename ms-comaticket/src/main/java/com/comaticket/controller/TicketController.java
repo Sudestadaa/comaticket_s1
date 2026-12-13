@@ -1,7 +1,6 @@
 package com.comaticket.controller;
 
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -83,10 +82,11 @@ public class TicketController {
             @RequestParam("usuarioId") String usuarioId) throws IOException {
 
         String s3Url = ticketService.subirMultipartFileAS3(evento, usuarioId, file);
-        Map<String, String> response = new HashMap<>();
-        response.put("mensaje", "Archivo subido exitosamente a S3");
-        response.put("s3Key", evento + "/" + usuarioId + "/" + file.getOriginalFilename());
-        response.put("s3Url", s3Url);
+        Map<String, String> response = Map.of(
+                "mensaje", "Archivo subido exitosamente a S3",
+                "s3Key", evento + "/" + usuarioId + "/" + file.getOriginalFilename(),
+                "s3Url", s3Url
+        );
         return ResponseEntity.ok(response);
     }
 
