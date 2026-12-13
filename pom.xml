@@ -98,12 +98,10 @@
         </dependency>
         <!--S5-->
 
-        <!--S7-->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-amqp</artifactId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
-        <!--S7-->
 
         
 
