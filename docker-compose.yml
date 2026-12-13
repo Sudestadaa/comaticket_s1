@@ -1,5 +1,5 @@
+version: '3.8'
 
-version: '3'
 services:
   rabbitmq:
     image: rabbitmq:3-management
@@ -7,4 +7,80 @@ services:
     ports:
       - "5672:5672"
       - "15672:15672"
-    
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    networks:
+      - comaticket-net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  ms-productor:
+    image: ${DOCKERHUB_USERNAME}/ms-productor:latest
+    container_name: ms-productor
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - comaticket-net
+    restart: unless-stopped
+
+  ms-consumidor:
+    image: ${DOCKERHUB_USERNAME}/ms-consumidor:latest
+    container_name: ms-consumidor
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - comaticket-net
+    restart: unless-stopped
+
+  ms-comaticket:
+    image: ${DOCKERHUB_USERNAME}/ms-comaticket:latest
+    container_name: ms-comaticket
+    ports:
+      - "8081:8081"
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN}
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      PRODUCTOR_URL: http://ms-productor:8082
+    volumes:
+      - /mnt/efs:/app/efs-data
+    depends_on:
+      - ms-productor
+    networks:
+      - comaticket-net
+    restart: unless-stopped
+
+networks:
+  comaticket-net:
+    driver: bridge
