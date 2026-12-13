@@ -8,6 +8,7 @@ import java.util.Map;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,7 +19,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.security.access.prepost.PreAuthorize;
 
 import com.comaticket.dto.EstadisticasEventoDTO;
 import com.comaticket.dto.TicketRequest;
@@ -28,7 +28,6 @@ import com.comaticket.service.TicketService;
 
 @RestController
 @RequestMapping("/api/tickets")
-@PreAuthorize("hasRole('ADMIN')")
 public class TicketController {
 
     private final TicketService ticketService;
@@ -37,22 +36,66 @@ public class TicketController {
         this.ticketService = ticketService;
     }
 
-    // 1. Generar ticket (Creación en EFS + S3)
+    // --- SOLO ROL ADMIN ---
+
     @PostMapping("/generar")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Ticket> generarTicket(@RequestBody TicketRequest request) {
-        Ticket nuevoTicket = ticketService.generarTicket(request);
-        return ResponseEntity.ok(nuevoTicket);
+        return ResponseEntity.ok(ticketService.generarTicket(request));
     }
 
-    // 2. Subir / Sincronizar ticket a AWS S3
     @PostMapping("/{id}/subir-s3")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Ticket> subirS3(@PathVariable String id) {
-        Ticket ticketActualizado = ticketService.subirTicketAS3(id);
-        return ResponseEntity.ok(ticketActualizado);
+        return ResponseEntity.ok(ticketService.subirTicketAS3(id));
     }
 
-    // 3. Descargar ticket desde S3 por ID
+    @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Ticket> modificarTicket(@PathVariable String id, @RequestBody TicketUpdateRequest request) {
+        return ResponseEntity.ok(ticketService.modificarTicket(id, request));
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<String> eliminarTicket(@PathVariable String id) {
+        ticketService.eliminarTicket(id);
+        return ResponseEntity.ok("Ticket " + id + " eliminado con éxito de EFS, S3 y la base de datos.");
+    }
+
+    @GetMapping("/historial")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<List<Ticket>> consultarHistorial(
+            @RequestParam(required = false) String eventoId,
+            @RequestParam(required = false) String usuarioId) {
+        return ResponseEntity.ok(ticketService.consultarHistorial(eventoId, usuarioId));
+    }
+
+    @GetMapping("/estadisticas/{eventoId}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<EstadisticasEventoDTO> obtenerEstadisticas(@PathVariable String eventoId) {
+        return ResponseEntity.ok(ticketService.obtenerEstadisticas(eventoId));
+    }
+
+    @PostMapping(value = "/subir-archivo-directo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity> subirArchivoDirecto(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam("evento") String evento,
+            @RequestParam("usuarioId") String usuarioId) throws IOException {
+
+        String s3Url = ticketService.subirMultipartFileAS3(evento, usuarioId, file);
+        Map<String, String> response = new HashMap<>();
+        response.put("mensaje", "Archivo subido exitosamente a S3");
+        response.put("s3Key", evento + "/" + usuarioId + "/" + file.getOriginalFilename());
+        response.put("s3Url", s3Url);
+        return ResponseEntity.ok(response);
+    }
+
+    // --- ROL USUARIO Y ROL ADMIN (DESCARGAS) ---
+
     @GetMapping("/{id}/descargar")
+    @PreAuthorize("hasAnyRole('USUARIO', 'ADMIN')")
     public ResponseEntity<byte[]> descargarTicket(@PathVariable String id) {
         byte[] pdfContent = ticketService.descargarTicket(id);
         return ResponseEntity.ok()
@@ -61,55 +104,23 @@ public class TicketController {
                 .body(pdfContent);
     }
 
-    // 4. Modificar detalles del ticket
-    @PutMapping("/{id}")
-    public ResponseEntity<Ticket> modificarTicket(@PathVariable String id, @RequestBody TicketUpdateRequest request) {
-        Ticket ticketModificado = ticketService.modificarTicket(id, request);
-        return ResponseEntity.ok(ticketModificado);
+    @GetMapping("/descargar/usuario/{usuarioId}")
+    @PreAuthorize("hasAnyRole('USUARIO', 'ADMIN')")
+    public ResponseEntity<byte[]> descargarPorUsuario(@PathVariable String usuarioId) {
+        byte[] zipContent = ticketService.descargarTicketsPorUsuario(usuarioId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"tickets-usuario-" + usuarioId + ".zip\"")
+                .body(zipContent);
     }
 
-    // 5. Eliminar ticket
-    @DeleteMapping("/{id}")
-    public ResponseEntity<String> eliminarTicket(@PathVariable String id) {
-        ticketService.eliminarTicket(id);
-        return ResponseEntity.ok("Ticket " + id + " eliminado con éxito de EFS, S3 y la base de datos.");
+    @GetMapping("/descargar/evento/{eventoId}")
+    @PreAuthorize("hasAnyRole('USUARIO', 'ADMIN')")
+    public ResponseEntity<byte[]> descargarPorEvento(@PathVariable String eventoId) {
+        byte[] zipContent = ticketService.descargarTicketsPorEvento(eventoId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"tickets-evento-" + eventoId + ".zip\"")
+                .body(zipContent);
     }
-
-    // 6. Consultar historial de tickets (con filtros opcionales de eventoId y usuarioId)
-    @GetMapping("/historial")
-    public ResponseEntity<List<Ticket>> consultarHistorial(
-            @RequestParam(required = false) String eventoId,
-            @RequestParam(required = false) String usuarioId) {
-        List<Ticket> historial = ticketService.consultarHistorial(eventoId, usuarioId);
-        return ResponseEntity.ok(historial);
-    }
-
-    // 7. Reportar estadísticas por evento
-    @GetMapping("/estadisticas/{eventoId}")
-    public ResponseEntity<EstadisticasEventoDTO> obtenerEstadisticas(@PathVariable String eventoId) {
-        EstadisticasEventoDTO stats = ticketService.obtenerEstadisticas(eventoId);
-        return ResponseEntity.ok(stats);
-    }
-
-   // 8. Subir archivo directamente desde Postman a AWS S3
-    @PostMapping(
-        value = "/subir-archivo-directo",
-        consumes = MediaType.MULTIPART_FORM_DATA_VALUE
-    )
-    public ResponseEntity<Map<String, String>> subirArchivoDirecto(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam("evento") String evento,
-            @RequestParam("usuarioId") String usuarioId) throws IOException {
-
-        String s3Url = ticketService.subirMultipartFileAS3(evento, usuarioId, file);
-
-        Map<String, String> response = new HashMap<>();
-
-        response.put("mensaje", "Archivo subido exitosamente a S3");
-        response.put("s3Key", evento + "/" + usuarioId + "/" + file.getOriginalFilename());
-        response.put("s3Url", s3Url);
-
-        return ResponseEntity.ok(response);
-    }
-
 }
