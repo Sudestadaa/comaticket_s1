@@ -36,8 +36,6 @@ public class TicketController {
         this.ticketService = ticketService;
     }
 
-    // --- SOLO ROL ADMIN ---
-
     @PostMapping("/generar")
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Ticket> generarTicket(@RequestBody TicketRequest request) {
@@ -91,8 +89,6 @@ public class TicketController {
         response.put("s3Url", s3Url);
         return ResponseEntity.ok(response);
     }
-
-    // --- ROL USUARIO Y ROL ADMIN (DESCARGAS) ---
 
     @GetMapping("/{id}/descargar")
     @PreAuthorize("hasAnyRole('USUARIO', 'ADMIN')")
