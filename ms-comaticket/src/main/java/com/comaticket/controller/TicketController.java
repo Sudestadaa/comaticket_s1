@@ -76,7 +76,7 @@ public class TicketController {
 
     @PostMapping(value = "/subir-archivo-directo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity> subirArchivoDirecto(
+    public ResponseEntity<Map<String, String>> subirArchivoDirecto(
             @RequestParam("file") MultipartFile file,
             @RequestParam("evento") String evento,
             @RequestParam("usuarioId") String usuarioId) throws IOException {
