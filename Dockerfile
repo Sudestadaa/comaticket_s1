@@ -8,12 +8,9 @@ RUN mvn clean package -DskipTests
 # Etapa 2: Runtime
 FROM eclipse-temurin:17-jre
 WORKDIR /app
-COPY --from=build /app/target/comaticket-0.0.1-SNAPSHOT.jar app.jar
+COPY --from=build /app/target/ms-comaticket-0.0.1-SNAPSHOT.jar app.jar
 
-# Crear carpeta de montaje local por si no hay EFS externo montado
 RUN mkdir -p ./efs-data
 
-EXPOSE 8080
+EXPOSE 8081
 ENTRYPOINT ["java", "-jar", "app.jar"]
-
-
