@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -28,10 +29,19 @@ public class SecurityConfig {
     @Bean
     SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
+            .csrf(csrf -> csrf.disable())
             .cors(Customizer.withDefaults())
             .authorizeHttpRequests(authorize -> authorize
+                .requestMatchers("/actuator/health").permitAll()
+                // ROL USUARIO (y ADMIN): autorizados solo para descargar tickets
+                .requestMatchers(HttpMethod.GET,
+                    "/api/tickets/*/descargar",
+                    "/api/tickets/descargar/usuario/*",
+                    "/api/tickets/descargar/evento/*"
+                ).hasAnyRole("USUARIO", "ADMIN")
+                // ROL ADMIN: autorizado al resto de endpoints
                 .requestMatchers("/api/tickets/**").hasRole("ADMIN")
-                .anyRequest().authenticated()
+                .anyRequest().hasRole("ADMIN")
             )
             .oauth2ResourceServer(oauth2 -> oauth2
                 .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
