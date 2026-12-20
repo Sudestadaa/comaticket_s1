@@ -1,16 +1,18 @@
 package com.comaticket.consumidor.service;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.support.AmqpHeaders;
+import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.stereotype.Service;
 
 import com.comaticket.consumidor.config.RabbitMQConfig;
 import com.comaticket.consumidor.model.BoletaProcesada;
 import com.comaticket.consumidor.repository.BoletaProcesadaRepository;
+import com.rabbitmq.client.Channel;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,35 +20,31 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class ConsumidorService {
 
-    private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
     private final BoletaProcesadaRepository boletaProcesadaRepository;
 
-    public ConsumidorService(RabbitTemplate rabbitTemplate, ObjectMapper objectMapper,
+    public ConsumidorService(ObjectMapper objectMapper,
                              BoletaProcesadaRepository boletaProcesadaRepository) {
-        this.rabbitTemplate = rabbitTemplate;
         this.objectMapper = objectMapper;
         this.boletaProcesadaRepository = boletaProcesadaRepository;
     }
 
-    public BoletaProcesada consumirYGuardarBoleta() {
-        Object mensaje = rabbitTemplate.receiveAndConvert(RabbitMQConfig.QUEUE_TICKETS);
-
-        if (mensaje == null) {
-            return null;
-        }
-
-        String json = mensaje.toString();
+    @RabbitListener(queues = RabbitMQConfig.QUEUE_TICKETS)
+    public void recibirYProcesarBoleta(String json,
+                                       Channel channel,
+                                       @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws IOException {
         try {
             JsonNode node = objectMapper.readTree(json);
 
-            if (!node.hasNonNull("id") || !node.hasNonNull("precio")) {
-                throw new IllegalArgumentException("Mensaje incompleto en Cola 1: faltan campos obligatorios.");
+            if (!node.hasNonNull("id") || node.get("id").asText().isBlank()
+                    || !node.hasNonNull("precio") || node.get("precio").asDouble() <= 0
+                    || !node.hasNonNull("eventoId") || node.get("eventoId").asText().isBlank()) {
+                throw new IllegalArgumentException("Mensaje inválido en Cola 1: faltan campos obligatorios o precio <= 0.");
             }
 
             BoletaProcesada boleta = BoletaProcesada.builder()
                     .ticketId(node.get("id").asText())
-                    .eventoId(node.hasNonNull("eventoId") ? node.get("eventoId").asText() : null)
+                    .eventoId(node.get("eventoId").asText())
                     .usuarioId(node.hasNonNull("usuarioId") ? node.get("usuarioId").asText() : null)
                     .nombreCliente(node.hasNonNull("nombreCliente") ? node.get("nombreCliente").asText() : null)
                     .precio(node.get("precio").asDouble())
@@ -58,26 +56,15 @@ public class ConsumidorService {
                     .fechaProcesamientoMQ(LocalDateTime.now())
                     .build();
 
-            return boletaProcesadaRepository.save(boleta);
+            boletaProcesadaRepository.save(boleta);
+
+            // Confirmar procesamiento exitoso
+            channel.basicAck(deliveryTag, false);
 
         } catch (Exception e) {
-            enviarAColaDeErrores(json, e.getMessage());
-            throw new RuntimeException("Error al procesar mensaje de Cola 1 (enviado a Cola 2): " + e.getMessage(), e);
-        }
-    }
-
-    private void enviarAColaDeErrores(String payloadOriginal, String motivoError) {
-        try {
-            Map<String, Object> errorPayload = new HashMap<>();
-            errorPayload.put("timestamp", LocalDateTime.now().toString());
-            errorPayload.put("origen", "ms-consumidor");
-            errorPayload.put("motivoError", motivoError);
-            errorPayload.put("payloadOriginal", payloadOriginal);
-
-            String errorJson = objectMapper.writeValueAsString(errorPayload);
-            rabbitTemplate.convertAndSend(RabbitMQConfig.QUEUE_ERRORES, errorJson);
-        } catch (Exception ex) {
-            System.err.println("Error crítico al publicar en Cola 2 desde consumidor: " + ex.getMessage());
+            System.err.println("Error al procesar mensaje de Cola 1. Enviando NACK (requeue=false) -> " + e.getMessage());
+            // Rechazar sin reencolar: RabbitMQ lo deriva automáticamente a tickets.error.queue vía DLX
+            channel.basicNack(deliveryTag, false, false);
         }
     }
 
