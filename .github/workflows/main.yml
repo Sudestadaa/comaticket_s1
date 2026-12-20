@@ -3,7 +3,7 @@ name: CI/CD Pipeline - Comaticket S8 Microservices
 on:
   push:
     branches:
-      - main  
+      - main   
 
 jobs:
   build-and-deploy: 
